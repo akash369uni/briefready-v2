@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>OpenRouter API Key &amp; Model Tester</title>
+  <style>
+    * { box-sizing: border-box; }
+    body {
+      font-family: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: #f8fafc;
+      color: #0f172a;
+      margin: 0;
+      padding: 24px;
+      line-height: 1.5;
+    }
+    .card {
+      max-width: 780px;
+      margin: 0 auto;
+      background: #ffffff;
+      border: 1px solid #e2e8f0;
+      border-radius: 14px;
+      padding: 24px;
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.05);
+    }
+    h1 { margin: 0 0 6px; font-size: 20px; }
+    p.sub { margin: 0 0 18px; font-size: 13px; color: #475569; }
+    label { display: block; font-size: 13px; font-weight: 600; margin: 14px 0 6px; }
+    input, select, textarea {
+      width: 100%;
+      padding: 10px 12px;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      font-size: 14px;
+      font-family: inherit;
+    }
+    .row { display: flex; gap: 10px; flex-wrap: wrap; margin-top: 14px; }
+    button {
+      padding: 10px 16px;
+      border: none;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      cursor: pointer;
+      background: #4f46e5;
+      color: #fff;
+    }
+    button.secondary {
+      background: #0f172a;
+    }
+    button:disabled { opacity: 0.5; cursor: not-allowed; }
+    .status {
+      margin-top: 16px;
+      padding: 12px;
+      border-radius: 8px;
+      font-size: 13px;
+      font-weight: 600;
+      display: none;
+    }
+    .status.ok { display: block; background: #ecfdf5; color: #065f46; border: 1px solid #a7f3d0; }
+    .status.err { display: block; background: #fef2f2; color: #991b1b; border: 1px solid #fecaca; }
+    .status.info { display: block; background: #eff6ff; color: #1e40af; border: 1px solid #bfdbfe; }
+    pre {
+      margin-top: 12px;
+      background: #0f172a;
+      color: #e2e8f0;
+      padding: 14px;
+      border-radius: 10px;
+      font-size: 12px;
+      overflow-x: auto;
+      max-height: 360px;
+      white-space: pre-wrap;
+      word-break: break-word;
+    }
+  </style>
+</head>
+<body>
+  <div class="card">
+    <h1>OpenRouter API Key &amp; Model Tester</h1>
+    <p class="sub">
+      Runs directly in your browser (nothing is saved or sent anywhere except <code>openrouter.ai</code>).
+      Use this to verify your API key and see which <code>:free</code> models are currently live.
+    </p>
+
+    <label for="apiKey">OpenRouter API Key</label>
+    <input id="apiKey" type="password" placeholder="sk-or-v1-..." autocomplete="off" />
+
+    <label for="model">Model Slug to Test</label>
+    <input id="model" type="text" value="openrouter/free" />
+
+    <div class="row">
+      <button id="btnTestKey" type="button">1. Test Chat Completion</button>
+      <button id="btnListFree" type="button" class="secondary">2. Fetch Live :free Models</button>
+    </div>
+
+    <div id="freeSelectWrap" style="display:none;">
+      <label for="freeModels">Available :free Models (pick one to populate above)</label>
+      <select id="freeModels"></select>
+    </div>
+
+    <div id="status" class="status"></div>
+    <pre id="output">Results will appear here...</pre>
+  </div>
+
+  <script>
+    const apiKeyEl = document.getElementById('apiKey');
+    const modelEl = document.getElementById('model');
+    const btnTestKey = document.getElementById('btnTestKey');
+    const btnListFree = document.getElementById('btnListFree');
+    const freeWrap = document.getElementById('freeSelectWrap');
+    const freeSelect = document.getElementById('freeModels');
+    const statusEl = document.getElementById('status');
+    const outputEl = document.getElementById('output');
+
+    function setStatus(type, msg) {
+      statusEl.className = 'status ' + type;
+      statusEl.textContent = msg;
+    }
+
+    btnListFree.addEventListener('click', async () => {
+      setStatus('info', 'Fetching live models from OpenRouter...');
+      outputEl.textContent = '';
+      try {
+        const res = await fetch('https://openrouter.ai/api/v1/models');
+        const data = await res.json();
+        if (!res.ok) {
+          setStatus('err', 'Failed to fetch models: HTTP ' + res.status);
+          outputEl.textContent = JSON.stringify(data, null, 2);
+          return;
+        }
+        const freeModels = (data.data || [])
+          .filter((m) => m.id.endsWith(':free') || m.id === 'openrouter/free')
+          .map((m) => m.id)
+          .sort();
+
+        freeSelect.innerHTML = '';
+        for (const id of freeModels) {
+          const opt = document.createElement('option');
+          opt.value = id;
+          opt.textContent = id;
+          freeSelect.appendChild(opt);
+        }
+        freeWrap.style.display = freeModels.length ? 'block' : 'none';
+        if (freeModels.length) {
+          modelEl.value = freeModels[0];
+        }
+        setStatus('ok', `Found ${freeModels.length} free models on OpenRouter.`);
+        outputEl.textContent = freeModels.join('\n');
+      } catch (err) {
+        setStatus('err', 'Network error: ' + err.message);
+      }
+    });
+
+    freeSelect.addEventListener('change', () => {
+      modelEl.value = freeSelect.value;
+    });
+
+    btnTestKey.addEventListener('click', async () => {
+      const key = apiKeyEl.value.trim();
+      const model = modelEl.value.trim();
+      if (!key) {
+        setStatus('err', 'Please paste your OpenRouter API key first.');
+        return;
+      }
+      if (!model) {
+        setStatus('err', 'Please enter a model slug.');
+        return;
+      }
+
+      setStatus('info', `Sending test request to ${model}...`);
+      outputEl.textContent = '';
+      btnTestKey.disabled = true;
+
+      try {
+        const res = await fetch('https://openrouter.ai/api/v1/chat/completions', {
+          method: 'POST',
+          headers: {
+            'Authorization': 'Bearer ' + key,
+            'Content-Type': 'application/json',
+            'HTTP-Referer': window.location.origin || 'http://localhost:3000',
+            'X-Title': 'BriefReady API Tester'
+          },
+          body: JSON.stringify({
+            model,
+            temperature: 0.1,
+            messages: [
+              { role: 'user', content: 'Reply with valid JSON: {"ok": true, "message": "API working"}' }
+            ]
+          })
+        });
+
+        const data = await res.json();
+        outputEl.textContent = JSON.stringify(data, null, 2);
+
+        if (res.ok) {
+          setStatus('ok', `SUCCESS (HTTP ${res.status}) — Model "${model}" responded!`);
+        } else {
+          const errMsg = data?.error?.message || ('HTTP ' + res.status);
+          setStatus('err', `FAILED (HTTP ${res.status}): ${errMsg}`);
+        }
+      } catch (err) {
+        setStatus('err', 'Request failed: ' + err.message);
+        outputEl.textContent = String(err);
+      } finally {
+        btnTestKey.disabled = false;
+      }
+    });
+  </script>
+</body>
+</html>
