@@ -805,8 +805,9 @@ export function BriefWorkspace() {
                   <div className="no-print flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3 text-xs text-amber-900">
                     <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-600" />
                     <div>
-                      <strong>Rule-Based Fallback Mode:</strong> {analysis.fallbackReason} Every
-                      quote is still 100% verified against the client text.
+                      <strong>Rule-Based Fallback Mode:</strong>{' '}
+                      {analysis.fallbackReason.replace(/\.?$/, '.')} Every quote is still 100%
+                      verified against the client text.
                     </div>
                   </div>
                 )}

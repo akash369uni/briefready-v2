@@ -3,6 +3,9 @@ import { analyzeClientRequest } from '@/lib/aiProvider';
 import { AnalyzeRequestSchema } from '@/lib/schemas';
 import type { BriefPoint, ConflictItem, ScopeCreepAlert, ThreadTurn } from '@/lib/types';
 
+// Allow serverless execution time for slower free-tier AI models on Vercel
+export const maxDuration = 45;
+
 // Simple in-memory sliding-window rate limiter (Section 5: Security)
 const RATE_LIMIT_WINDOW_MS = 60_000;
 const RATE_LIMIT_MAX = 30;
