@@ -5,6 +5,7 @@ export interface JudgePreset {
   description: string;
   requestText: string;
   suggestedReply?: string;
+  suggestedReply2?: string;
 }
 
 export const JUDGE_PRESETS: JudgePreset[] = [
@@ -17,6 +18,8 @@ export const JUDGE_PRESETS: JudgePreset[] = [
     requestText: 'Build a modern website quickly',
     suggestedReply:
       'We need 4 pages: Home, Services, Pricing, and Contact form. Please launch by May 15. We will provide all text and images. Approved once it is live on our domain and passes mobile testing. Budget is $1,500. For style, we like stripe.com and linear.app.',
+    suggestedReply2:
+      'One quick addition—can we also add user accounts, an admin dashboard, and Stripe payment checkout? And actually we need it ready within 3 days for a $900 budget.',
   },
   {
     id: 'contradictory-request',
@@ -39,6 +42,8 @@ export const JUDGE_PRESETS: JudgePreset[] = [
       'Hey Akash, my bakery needs an e-commerce store ASAP! Customers should be able to browse cakes, pick delivery dates, and pay online. Keep it sleek and affordable. Let me know when we can start.',
     suggestedReply:
       'Target launch is June 10. Budget is $2,000. We will supply cake photos and menu text. Done when Stripe checkout works and order emails arrive. We like magnolia.com for style.',
+    suggestedReply2:
+      'Also let us add a real-time chat widget and multi-language support. Can we shrink the budget to $1,200?',
   },
   {
     id: 'well-scoped',

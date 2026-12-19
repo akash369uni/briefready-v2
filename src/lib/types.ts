@@ -69,6 +69,40 @@ export interface ReadinessBreakdown {
   statusText: 'Ready to Quote' | 'Needs Clarification' | 'High Scope Risk';
 }
 
+export type ScopeCreepType =
+  | 'scope_expansion'
+  | 'deadline_tightened'
+  | 'budget_reduced'
+  | 'confirmed_changed';
+
+export interface ScopeCreepAlert {
+  id: string;
+  turnVersion: number;
+  previousTurnVersion: number;
+  category: PointCategory;
+  title: string;
+  type: ScopeCreepType;
+  severity: 'high' | 'medium';
+  previousQuote: string | null;
+  previousSummary: string;
+  newQuote: string | null;
+  newSummary: string;
+  explanation: string;
+  acknowledged: boolean;
+}
+
+export interface ThreadTurn {
+  version: number;
+  label: string;
+  text: string;
+  createdAt: string;
+  readinessScore: number;
+  pointsSnapshot: BriefPoint[];
+  conflictsSnapshot: ConflictItem[];
+  changes: ChangeLogEntry[];
+  scopeCreepAlerts: ScopeCreepAlert[];
+}
+
 export type AiEngineType = 'openrouter' | 'gemini' | 'fallback';
 
 export interface BriefAnalysis {
@@ -83,6 +117,9 @@ export interface BriefAnalysis {
   changes: ChangeLogEntry[];
   readiness: ReadinessBreakdown;
   createdAt: string;
+  currentVersion?: number;
+  threadTurns?: ThreadTurn[];
+  scopeCreepAlerts?: ScopeCreepAlert[];
 }
 
 export interface PrioritizedQuestion {

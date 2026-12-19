@@ -2,9 +2,17 @@ import { runDeterministicConflictDetector } from './conflictDetector';
 import { runFallbackAnalyzer } from './fallbackAnalyzer';
 import { enforceProofCheck } from './proofCheck';
 import { computeReplyChanges } from './replyMerger';
+import { detectScopeCreep } from './scopeCreepDetector';
 import { AiExtractionResponseSchema, type AiExtractionResponse } from './schemas';
 import { calculateReadiness, CATEGORY_META } from './scoring';
-import type { AiEngineType, BriefAnalysis, BriefPoint, ConflictItem } from './types';
+import type {
+  AiEngineType,
+  BriefAnalysis,
+  BriefPoint,
+  ConflictItem,
+  ScopeCreepAlert,
+  ThreadTurn,
+} from './types';
 
 const SYSTEM_PROMPT = `You are BriefReady, a strict requirements analyst for freelancers and small teams.
 Your job is to extract a structured project brief from a client's message WITHOUT inventing any details.
@@ -197,10 +205,32 @@ export async function analyzeClientRequest(params: {
   replyText?: string;
   previousPoints?: BriefPoint[];
   previousConflicts?: ConflictItem[];
+  previousTurns?: ThreadTurn[];
+  previousScopeCreepAlerts?: ScopeCreepAlert[];
+  replyHistory?: string[];
 }): Promise<BriefAnalysis> {
-  const { requestText, replyText, previousPoints, previousConflicts } = params;
-  const combinedText = replyText ? `${requestText}\n\n${replyText}` : requestText;
-  const userPrompt = buildUserPrompt(requestText, replyText);
+  const {
+    requestText,
+    replyText,
+    previousPoints,
+    previousConflicts,
+    previousTurns,
+    previousScopeCreepAlerts,
+    replyHistory,
+  } = params;
+
+  const trimmedReplies = (replyHistory ?? []).map((r) => r.trim()).filter(Boolean);
+  const effectiveReplyText =
+    trimmedReplies.length > 0
+      ? trimmedReplies.map((r, i) => `[Reply v${i + 2}]\n${r}`).join('\n\n')
+      : replyText;
+  const latestReply =
+    trimmedReplies.length > 0 ? trimmedReplies[trimmedReplies.length - 1] : replyText;
+
+  const combinedText = effectiveReplyText
+    ? `${requestText}\n\n${effectiveReplyText}`
+    : requestText;
+  const userPrompt = buildUserPrompt(requestText, effectiveReplyText);
 
   const openRouterKey = process.env.OPENROUTER_API_KEY?.trim();
   const openRouterModel = process.env.OPENROUTER_MODEL?.trim() || 'openrouter/free';
@@ -254,18 +284,26 @@ export async function analyzeClientRequest(params: {
   }
 
   const normalized = ensureAllCategories(extracted);
-  const proofChecked = enforceProofCheck(normalized, requestText, replyText);
+  const proofChecked = enforceProofCheck(normalized, requestText, effectiveReplyText);
   const allConflicts = runDeterministicConflictDetector(
     proofChecked.conflicts,
     requestText,
-    replyText
+    effectiveReplyText
   );
 
   let finalPoints = proofChecked.points;
   let finalConflicts = allConflicts;
   let changes: BriefAnalysis['changes'] = [];
 
-  if (replyText && previousPoints && previousPoints.length > 0) {
+  const isMultiTurnReply = Boolean(latestReply && previousPoints && previousPoints.length > 0);
+  const priorTurns = previousTurns ?? [];
+  const previousTurnVersion =
+    priorTurns.length > 0 ? priorTurns[priorTurns.length - 1].version : 1;
+  const currentVersion = isMultiTurnReply ? previousTurnVersion + 1 : 1;
+
+  let newScopeCreepAlerts: ScopeCreepAlert[] = [];
+
+  if (isMultiTurnReply && previousPoints) {
     const merged = computeReplyChanges(
       previousPoints,
       proofChecked.points,
@@ -275,14 +313,48 @@ export async function analyzeClientRequest(params: {
     finalPoints = merged.mergedPoints;
     finalConflicts = merged.mergedConflicts;
     changes = merged.changes;
+
+    newScopeCreepAlerts = detectScopeCreep({
+      previousPoints,
+      nextPoints: finalPoints,
+      previousTurnVersion,
+      turnVersion: currentVersion,
+      latestReplyText: latestReply ?? '',
+    });
   }
 
+  const allScopeCreepAlerts: ScopeCreepAlert[] = isMultiTurnReply
+    ? [...(previousScopeCreepAlerts ?? []), ...newScopeCreepAlerts]
+    : [];
+
   const readiness = calculateReadiness(finalPoints, finalConflicts);
+  const nowIso = new Date().toISOString();
+
+  const currentTurn: ThreadTurn = {
+    version: currentVersion,
+    label:
+      currentVersion === 1
+        ? 'v1 Request'
+        : currentVersion === 2
+        ? 'v2 Reply'
+        : `v${currentVersion} Clarification`,
+    text: currentVersion === 1 ? requestText : (latestReply ?? ''),
+    createdAt: nowIso,
+    readinessScore: readiness.score,
+    pointsSnapshot: finalPoints,
+    conflictsSnapshot: finalConflicts,
+    changes,
+    scopeCreepAlerts: newScopeCreepAlerts,
+  };
+
+  const threadTurns: ThreadTurn[] = isMultiTurnReply
+    ? [...priorTurns, currentTurn]
+    : [currentTurn];
 
   return {
     id: `brief-${Date.now()}`,
     sourceText: requestText,
-    replyText,
+    replyText: effectiveReplyText,
     engine,
     modelName,
     fallbackReason,
@@ -290,6 +362,9 @@ export async function analyzeClientRequest(params: {
     conflicts: finalConflicts,
     changes,
     readiness,
-    createdAt: new Date().toISOString(),
+    createdAt: nowIso,
+    currentVersion,
+    threadTurns,
+    scopeCreepAlerts: allScopeCreepAlerts,
   };
 }

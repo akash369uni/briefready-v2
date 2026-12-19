@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { analyzeClientRequest } from '@/lib/aiProvider';
 import { AnalyzeRequestSchema } from '@/lib/schemas';
-import type { BriefPoint, ConflictItem } from '@/lib/types';
+import type { BriefPoint, ConflictItem, ScopeCreepAlert, ThreadTurn } from '@/lib/types';
 
 // Simple in-memory sliding-window rate limiter (Section 5: Security)
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -50,6 +50,9 @@ export async function POST(req: NextRequest) {
       replyText: parsed.data.replyText,
       previousPoints: parsed.data.previousPoints as BriefPoint[] | undefined,
       previousConflicts: parsed.data.previousConflicts as ConflictItem[] | undefined,
+      previousTurns: parsed.data.previousTurns as ThreadTurn[] | undefined,
+      previousScopeCreepAlerts: parsed.data.previousScopeCreepAlerts as ScopeCreepAlert[] | undefined,
+      replyHistory: parsed.data.replyHistory,
     });
 
     return NextResponse.json(analysis);

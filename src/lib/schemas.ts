@@ -54,4 +54,7 @@ export const AnalyzeRequestSchema = z.object({
     .optional(),
   previousPoints: z.array(z.any()).optional(),
   previousConflicts: z.array(z.any()).optional(),
+  previousTurns: z.array(z.any()).optional(),
+  previousScopeCreepAlerts: z.array(z.any()).optional(),
+  replyHistory: z.array(z.string().max(MAX_INPUT_CHARS)).max(20).optional(),
 });

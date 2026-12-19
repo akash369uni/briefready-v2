@@ -1,9 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import { runDeterministicConflictDetector } from '../conflictDetector';
+import { calculateEffortEstimate } from '../effortEstimator';
 import { runFallbackAnalyzer } from '../fallbackAnalyzer';
 import { enforceProofCheck, findQuoteInSource } from '../proofCheck';
 import { computeReplyChanges } from '../replyMerger';
+import { detectScopeCreep } from '../scopeCreepDetector';
 import { calculateReadiness, getPrioritizedQuestions } from '../scoring';
+import {
+  buildSignOffPayload,
+  decodeSignOffLink,
+  encodeSignOffLink,
+  formatClientSignOffReply,
+} from '../signoffCodec';
 import type { PointCategory } from '../types';
 
 describe('BriefReady Proof Check (Improvement #1)', () => {
@@ -204,5 +212,107 @@ describe('Security & Normalization Edge Cases', () => {
     const content = points.find((p) => p.category === 'content');
     expect(deadline?.label).not.toBe('confirmed');
     expect(content?.label).not.toBe('confirmed');
+  });
+});
+
+describe('Round 3 Improvement 1: Multi-Turn Scope-Creep Ledger', () => {
+  it('flags silent scope expansion, budget reduction, and tightened deadline across turns', () => {
+    const v1 = 'Build a website';
+    const v2 = 'We need 4 pages: Home, Services, Pricing, Contact. Launch in 6 weeks. Budget is $1,500.';
+    const v3 =
+      'Actually add user accounts, an admin dashboard, and Stripe checkout. Need it within 3 days for $900.';
+
+    const v2Points = enforceProofCheck(runFallbackAnalyzer(`${v1}\n${v2}`), v1, v2).points;
+    const v3Points = enforceProofCheck(runFallbackAnalyzer(`${v1}\n${v2}\n${v3}`), v1, `${v2}\n${v3}`).points;
+
+    const alerts = detectScopeCreep({
+      previousPoints: v2Points,
+      nextPoints: v3Points,
+      previousTurnVersion: 2,
+      turnVersion: 3,
+      latestReplyText: v3,
+    });
+
+    const types = alerts.map((a) => a.type);
+    expect(types).toContain('scope_expansion');
+    expect(types).toContain('budget_reduced');
+    expect(types).toContain('deadline_tightened');
+  });
+
+  it('does not raise false scope-creep alerts when a reply only fills missing details', () => {
+    const v1 = 'Build a website';
+    const v2 = 'We will provide all text and images. Approved once live on our domain.';
+
+    const v1Points = enforceProofCheck(runFallbackAnalyzer(v1), v1).points;
+    const v2Points = enforceProofCheck(runFallbackAnalyzer(`${v1}\n${v2}`), v1, v2).points;
+
+    const alerts = detectScopeCreep({
+      previousPoints: v1Points,
+      nextPoints: v2Points,
+      previousTurnVersion: 1,
+      turnVersion: 2,
+      latestReplyText: v2,
+    });
+
+    expect(alerts.length).toBe(0);
+  });
+});
+
+describe('Round 3 Improvement 2: Zero-Account Client Sign-Off Link', () => {
+  it('encodes/decodes sign-off payload cleanly and detects tampered URLs', () => {
+    const req = 'Build a modern website quickly';
+    const points = enforceProofCheck(runFallbackAnalyzer(req), req).points;
+    const payload = buildSignOffPayload({
+      id: 'brief-test-1',
+      sourceText: req,
+      engine: 'fallback',
+      modelName: 'Rule-Based Checker',
+      points,
+      conflicts: [],
+      changes: [],
+      readiness: calculateReadiness(points, []),
+      createdAt: new Date().toISOString(),
+      currentVersion: 1,
+    });
+
+    const { data, sig } = encodeSignOffLink(payload);
+    const validDecoded = decodeSignOffLink(data, sig);
+    expect(validDecoded.ok).toBe(true);
+    expect(validDecoded.tampered).toBe(false);
+    expect(validDecoded.payload?.confirmed.length).toBe(payload.confirmed.length);
+
+    // Tamper with one character of the payload
+    const tamperedData = data.slice(0, -1) + (data.endsWith('a') ? 'b' : 'a');
+    const tamperedDecoded = decodeSignOffLink(tamperedData, sig);
+    expect(tamperedDecoded.tampered).toBe(true);
+
+    const formatted = formatClientSignOffReply({
+      clientName: 'Priya',
+      approvedConfirmed: true,
+      openItems: payload.openItems,
+      answers: { [payload.openItems[0].id]: '4 pages: Home, About, Pricing, Contact' },
+    });
+    expect(formatted).toContain('Confirmed by Priya');
+    expect(formatted).toContain('4 pages: Home, About, Pricing, Contact');
+  });
+});
+
+describe('Round 3 Improvement 3: Quote-Anchored Effort & Risk-Band Estimator', () => {
+  it('estimates only confirmed items and marks open gaps as unestimated risk buffer', () => {
+    const vague = 'Build a modern website quickly';
+    const vaguePoints = enforceProofCheck(runFallbackAnalyzer(vague), vague).points;
+    const vagueEst = calculateEffortEstimate(vaguePoints, []);
+
+    expect(vagueEst.confirmedMinHours).toBeGreaterThan(0);
+    expect(vagueEst.riskBufferMaxHours).toBeGreaterThan(0);
+    expect(vagueEst.unestimatedCount).toBeGreaterThanOrEqual(5);
+
+    const detailed =
+      'Build a website with 4 pages: Home, About, Pricing, Contact form. Launch by May 15. We will provide all text and images. Approved when live on our domain. Budget is $2,000. Inspired by stripe.com.';
+    const detailedPoints = enforceProofCheck(runFallbackAnalyzer(detailed), detailed).points;
+    const detailedEst = calculateEffortEstimate(detailedPoints, []);
+
+    expect(detailedEst.confirmedMaxHours).toBeGreaterThan(vagueEst.confirmedMaxHours);
+    expect(detailedEst.uncertaintyPercent).toBeLessThan(vagueEst.uncertaintyPercent);
   });
 });

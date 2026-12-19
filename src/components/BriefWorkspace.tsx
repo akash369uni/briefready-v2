@@ -12,6 +12,7 @@ import {
   FileText,
   HelpCircle,
   History,
+  Link2,
   Loader2,
   MessageSquarePlus,
   Printer,
@@ -27,19 +28,23 @@ import { formatClientQuestions, formatMarkdownBrief } from '@/lib/exportBrief';
 import { JUDGE_PRESETS, type JudgePreset } from '@/lib/presets';
 import { MAX_INPUT_CHARS } from '@/lib/schemas';
 import { calculateReadiness, getPrioritizedQuestions } from '@/lib/scoring';
-import type { BriefAnalysis, BriefPoint, PointLabel } from '@/lib/types';
+import { buildSignOffPayload, encodeSignOffLink } from '@/lib/signoffCodec';
+import type { BriefAnalysis, BriefPoint, PointCategory, PointLabel } from '@/lib/types';
+import { EffortEstimatePanel } from './EffortEstimatePanel';
 import { ReadinessCard } from './ReadinessCard';
 import { ResponsibleDesignModal } from './ResponsibleDesignModal';
 import { SourceHighlighter } from './SourceHighlighter';
+import { ThreadLedgerPanel } from './ThreadLedgerPanel';
 
 const STORAGE_KEY = 'briefready_saved_drafts_v1';
 
-type ActiveTab = 'review' | 'brief' | 'questions';
+type ActiveTab = 'review' | 'brief' | 'questions' | 'thread' | 'estimate';
 type LabelFilter = 'all' | PointLabel;
 
 export function BriefWorkspace() {
   const [requestText, setRequestText] = useState(JUDGE_PRESETS[0].requestText);
   const [replyText, setReplyText] = useState('');
+  const [replyHistory, setReplyHistory] = useState<string[]>([]);
   const [activePreset, setActivePreset] = useState<JudgePreset | null>(JUDGE_PRESETS[0]);
 
   const [analysis, setAnalysis] = useState<BriefAnalysis | null>(null);
@@ -108,6 +113,11 @@ export function BriefWorkspace() {
     setActiveHighlightId(null);
     setLabelFilter('all');
 
+    const nextHistory =
+      params.isReplyMerge && params.repText?.trim()
+        ? [...replyHistory, params.repText.trim()]
+        : [];
+
     try {
       const res = await fetch('/api/analyze', {
         method: 'POST',
@@ -117,6 +127,10 @@ export function BriefWorkspace() {
           replyText: params.repText?.trim() ? params.repText : undefined,
           previousPoints: params.isReplyMerge && analysis ? analysis.points : undefined,
           previousConflicts: params.isReplyMerge && analysis ? analysis.conflicts : undefined,
+          previousTurns: params.isReplyMerge && analysis ? analysis.threadTurns : undefined,
+          previousScopeCreepAlerts:
+            params.isReplyMerge && analysis ? analysis.scopeCreepAlerts : undefined,
+          replyHistory: params.isReplyMerge ? nextHistory : undefined,
         }),
       });
 
@@ -127,6 +141,13 @@ export function BriefWorkspace() {
 
       const nextAnalysis = data as BriefAnalysis;
       setAnalysis(nextAnalysis);
+      setReplyHistory(nextHistory);
+      if (params.isReplyMerge) {
+        setReplyText('');
+        if ((nextAnalysis.scopeCreepAlerts?.filter((a) => !a.acknowledged).length ?? 0) > 0) {
+          setActiveTab('thread');
+        }
+      }
       saveDraftToLocal(nextAnalysis);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Something went wrong.');
@@ -139,8 +160,73 @@ export function BriefWorkspace() {
     setActivePreset(preset);
     setRequestText(preset.requestText);
     setReplyText('');
+    setReplyHistory([]);
     setActiveTab('review');
     void runAnalyze({ reqText: preset.requestText });
+  }
+
+  function handleToggleAcknowledgeAlert(alertId: string) {
+    if (!analysis) return;
+    const updatedAlerts = (analysis.scopeCreepAlerts ?? []).map((a) =>
+      a.id === alertId ? { ...a, acknowledged: !a.acknowledged } : a
+    );
+    const updated: BriefAnalysis = { ...analysis, scopeCreepAlerts: updatedAlerts };
+    setAnalysis(updated);
+    saveDraftToLocal(updated);
+  }
+
+  function handleRollbackCategory(category: PointCategory, fromVersion: number) {
+    if (!analysis?.threadTurns) return;
+    const sourceTurn = analysis.threadTurns.find((t) => t.version === fromVersion);
+    const priorPoint = sourceTurn?.pointsSnapshot.find((p) => p.category === category);
+    if (!priorPoint) return;
+
+    const updatedPoints = analysis.points.map((pt) =>
+      pt.category === category ? { ...priorPoint, id: pt.id, userEdited: true } : pt
+    );
+    const updatedAlerts = (analysis.scopeCreepAlerts ?? []).map((a) =>
+      a.category === category && a.previousTurnVersion === fromVersion
+        ? { ...a, acknowledged: true }
+        : a
+    );
+    const updated: BriefAnalysis = {
+      ...analysis,
+      points: updatedPoints,
+      scopeCreepAlerts: updatedAlerts,
+      readiness: calculateReadiness(updatedPoints, analysis.conflicts),
+    };
+    setAnalysis(updated);
+    saveDraftToLocal(updated);
+  }
+
+  function handleRestoreTurn(version: number) {
+    if (!analysis?.threadTurns) return;
+    const idx = analysis.threadTurns.findIndex((t) => t.version === version);
+    if (idx === -1) return;
+    const targetTurn = analysis.threadTurns[idx];
+    const trimmedTurns = analysis.threadTurns.slice(0, idx + 1);
+    const trimmedReplies = replyHistory.slice(0, Math.max(0, version - 1));
+    const trimmedAlerts = (analysis.scopeCreepAlerts ?? []).filter(
+      (a) => a.turnVersion <= version
+    );
+
+    const updated: BriefAnalysis = {
+      ...analysis,
+      points: targetTurn.pointsSnapshot,
+      conflicts: targetTurn.conflictsSnapshot,
+      changes: targetTurn.changes,
+      readiness: calculateReadiness(targetTurn.pointsSnapshot, targetTurn.conflictsSnapshot),
+      currentVersion: targetTurn.version,
+      threadTurns: trimmedTurns,
+      scopeCreepAlerts: trimmedAlerts,
+      replyText:
+        trimmedReplies.length > 0
+          ? trimmedReplies.map((r, i) => `[Reply v${i + 2}]\n${r}`).join('\n\n')
+          : undefined,
+    };
+    setReplyHistory(trimmedReplies);
+    setAnalysis(updated);
+    saveDraftToLocal(updated);
   }
 
   function handlePointRelabel(pointId: string, nextLabel: PointLabel) {
@@ -265,6 +351,20 @@ export function BriefWorkspace() {
     return getPrioritizedQuestions(analysis.points, analysis.conflicts);
   }, [analysis]);
 
+  const signOffHref = useMemo(() => {
+    if (!analysis) return '';
+    const payload = buildSignOffPayload(analysis);
+    const { queryString } = encodeSignOffLink(payload);
+    return `/signoff?${queryString}`;
+  }, [analysis]);
+
+  async function handleCopySignOffLink() {
+    if (!signOffHref) return;
+    const absoluteUrl =
+      typeof window !== 'undefined' ? `${window.location.origin}${signOffHref}` : signOffHref;
+    await copyToClipboard('signoff', absoluteUrl);
+  }
+
   return (
     <div className="min-h-screen flex flex-col">
       {/* Top Navbar */}
@@ -388,6 +488,36 @@ export function BriefWorkspace() {
               <Shield className="h-3.5 w-3.5 text-indigo-600" />
               Privacy &amp; Limits
             </button>
+
+            {analysis && (
+              <div className="hidden items-center gap-1 sm:flex">
+                <button
+                  type="button"
+                  onClick={() => void handleCopySignOffLink()}
+                  className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+                  title="Copy tamper-evident zero-account client sign-off link"
+                >
+                  {copiedId === 'signoff' ? (
+                    <>
+                      <Check className="h-3.5 w-3.5" /> Link Copied
+                    </>
+                  ) : (
+                    <>
+                      <Link2 className="h-3.5 w-3.5" /> Share Sign-Off
+                    </>
+                  )}
+                </button>
+                <a
+                  href={signOffHref}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="rounded-lg border border-indigo-200 bg-indigo-50 px-2.5 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100"
+                  title="Preview client sign-off page in a new tab"
+                >
+                  Preview
+                </a>
+              </div>
+            )}
           </div>
         </div>
       </header>
@@ -542,20 +672,33 @@ export function BriefWorkspace() {
             {/* Client Reply Loop (Improvement #2) */}
             {analysis && (
               <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <div className="flex items-center gap-2">
                     <MessageSquarePlus className="h-4 w-4 text-indigo-600" />
-                    <h2 className="text-sm font-bold text-slate-900">2. Client Reply Loop</h2>
+                    <h2 className="text-sm font-bold text-slate-900">
+                      2. Client Reply Loop (Next: v{(analysis.currentVersion ?? 1) + 1})
+                    </h2>
                   </div>
-                  {activePreset?.suggestedReply && (
-                    <button
-                      type="button"
-                      onClick={() => setReplyText(activePreset.suggestedReply!)}
-                      className="text-xs font-semibold text-indigo-600 hover:underline"
-                    >
-                      Fill sample reply
-                    </button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    {replyHistory.length === 0 && activePreset?.suggestedReply && (
+                      <button
+                        type="button"
+                        onClick={() => setReplyText(activePreset.suggestedReply!)}
+                        className="text-xs font-semibold text-indigo-600 hover:underline"
+                      >
+                        Fill v2 reply
+                      </button>
+                    )}
+                    {replyHistory.length >= 1 && activePreset?.suggestedReply2 && (
+                      <button
+                        type="button"
+                        onClick={() => setReplyText(activePreset.suggestedReply2!)}
+                        className="text-xs font-semibold text-amber-700 hover:underline"
+                      >
+                        Fill v3 scope-creep reply
+                      </button>
+                    )}
+                  </div>
                 </div>
                 <p className="mt-1 text-xs text-slate-500">
                   Paste the client&apos;s answers to merge confirmed points and see what changed.
@@ -765,6 +908,33 @@ export function BriefWorkspace() {
                     }`}
                   >
                     Client Questions ({prioritizedQuestions.length})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('thread')}
+                    className={`relative flex-1 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                      activeTab === 'thread'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    Thread (v{analysis.currentVersion ?? 1})
+                    {(analysis.scopeCreepAlerts?.filter((a) => !a.acknowledged).length ?? 0) > 0 && (
+                      <span className="ml-1 inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-amber-500 px-1 text-[10px] font-bold text-white">
+                        {analysis.scopeCreepAlerts?.filter((a) => !a.acknowledged).length}
+                      </span>
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab('estimate')}
+                    className={`flex-1 rounded-lg px-3 py-2 text-xs font-semibold transition ${
+                      activeTab === 'estimate'
+                        ? 'bg-indigo-600 text-white'
+                        : 'text-slate-600 hover:bg-slate-50'
+                    }`}
+                  >
+                    Estimate
                   </button>
                 </div>
 
@@ -1121,6 +1291,39 @@ export function BriefWorkspace() {
                       </ol>
                     )}
                   </div>
+                )}
+
+                {/* TAB 4: MULTI-TURN THREAD & SCOPE-CREEP LEDGER */}
+                {activeTab === 'thread' && (
+                  <ThreadLedgerPanel
+                    turns={
+                      analysis.threadTurns ?? [
+                        {
+                          version: 1,
+                          label: 'v1 Request',
+                          text: analysis.sourceText,
+                          createdAt: analysis.createdAt,
+                          readinessScore: analysis.readiness.score,
+                          pointsSnapshot: analysis.points,
+                          conflictsSnapshot: analysis.conflicts,
+                          changes: [],
+                          scopeCreepAlerts: [],
+                        },
+                      ]
+                    }
+                    alerts={analysis.scopeCreepAlerts ?? []}
+                    onToggleAcknowledgeAlert={handleToggleAcknowledgeAlert}
+                    onRollbackCategory={handleRollbackCategory}
+                    onRestoreTurn={handleRestoreTurn}
+                  />
+                )}
+
+                {/* TAB 5: QUOTE-ANCHORED EFFORT & RISK ESTIMATOR */}
+                {activeTab === 'estimate' && (
+                  <EffortEstimatePanel
+                    points={analysis.points}
+                    conflicts={analysis.conflicts}
+                  />
                 )}
               </>
             )}
